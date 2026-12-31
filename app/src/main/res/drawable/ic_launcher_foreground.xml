@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- مثلث تشغيل ليموني مع ثقوب شريط فيلم، نفس هوية التطبيق -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#3A4032" android:pathData="M14,26h8v10h-8z" />
+    <path android:fillColor="#3A4032" android:pathData="M14,49h8v10h-8z" />
+    <path android:fillColor="#3A4032" android:pathData="M14,72h8v10h-8z" />
+    <path android:fillColor="#3A4032" android:pathData="M86,26h8v10h-8z" />
+    <path android:fillColor="#3A4032" android:pathData="M86,49h8v10h-8z" />
+    <path android:fillColor="#3A4032" android:pathData="M86,72h8v10h-8z" />
+    <path android:fillColor="#D9F24F"
+        android:pathData="M42,32 L78,54 L42,76 Z" />
+</vector>
