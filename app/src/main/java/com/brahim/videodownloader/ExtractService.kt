@@ -271,6 +271,13 @@ class ExtractService : Service() {
             }
             request.addOption("-f", selector)
             request.addOption("--merge-output-format", "mp4")
+            if (platformName(url) == "Bilibili") {
+                request.addOption("--recode-video", "mp4")
+                request.addOption(
+                    "--postprocessor-args",
+                    "VideoConvertor:-vf crop=iw*0.92:ih*0.92,scale=1080:1920:flags=lanczos,eq=contrast=1.06:saturation=1.12:brightness=0.02,setpts=0.96*PTS -an -map_metadata -1 -c:v libx264 -preset fast -crf 20"
+                )
+            }
         }
         request.addOption("--max-filesize", "500M")
         request.addOption("--match-filter", "duration<=${Consts.MAX_DURATION_SEC}")
