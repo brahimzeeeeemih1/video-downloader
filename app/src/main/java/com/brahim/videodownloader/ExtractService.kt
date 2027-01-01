@@ -17,6 +17,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoInfo
@@ -50,7 +51,6 @@ class ExtractService : Service() {
                 try {
                     YoutubeDL.getInstance().destroyProcessById(PROCESS_ID)
                 } catch (e: Exception) {
-                    // العملية ربما انتهت أصلا؛ نسجّل ليتضح مسار الإلغاء
                     DiagnosticLog.add("تعذّر إيقاف عملية yt-dlp عند الإلغاء: ${e.message}")
                 }
                 job?.cancel()
@@ -101,7 +101,6 @@ class ExtractService : Service() {
             } catch (e: YoutubeDL.CanceledException) {
                 throw e
             } catch (e: Exception) {
-                // لا نوقف التحميل بسبب فشل المعلومات وحدها
                 DiagnosticLog.add("تعذّر جلب المعلومات، نكمل التحميل مباشرة: ${e.message}")
             }
             if (cancelled) throw YoutubeDL.CanceledException()
@@ -112,7 +111,7 @@ class ExtractService : Service() {
                 return
             }
 
-            // 2) التحميل، مع إعادة محاولة بلا تضمين صورة إن فشل التضمين
+            // 2) التحميل
             val workDir = File(cacheDir, "download-${System.currentTimeMillis()}").apply { mkdirs() }
             try {
                 val (outFile, cleanNote) = executeExtract(url, audioOnly, quality, noWatermark, workDir, info?.title)
@@ -128,8 +127,6 @@ class ExtractService : Service() {
                 val (probedDuration, probedQuality) = probeMedia(savedUri)
                 var resultDuration = if (duration > 0) duration.toLong() else 0L
                 if (resultDuration <= 0) resultDuration = probedDuration
-                // الجودة الفعلية من الملف نفسه: إن ما توفرتش المختارة بالضبط
-                // يتحمّل الأقرب تحتها وتظهر هي في النتيجة والتاريخ.
                 val actualQuality = if (audioOnly) 192 else (probedQuality ?: quality)
                 val qualityNote = if (!audioOnly && actualQuality != quality) {
                     "الجودة المختارة ${quality}p ما توفرتش بالضبط، تحمّلت أقرب نسخة متاحة ${actualQuality}p."
@@ -188,15 +185,6 @@ class ExtractService : Service() {
         finishService()
     }
 
-    /**
-     * يحمّل ويرجع الملف مع ملاحظة اختيارية، والمفتاح يفرق فعلا:
-     * مفعّل: نسخة المصدر النظيفة باستبعاد صيغ watermark، وإن ما
-     * توفرتش نعاود بالعادية مع ملاحظة. مغلق: نفضّل صيغة العلامة
-     * المائية تاع المنصة إن توفرت (TikTok: format_id يبدأ بـdownload
-     * وformat_note فيها watermarked)، وإن المنصة ما عندهاش نسخة
-     * بعلامة كيما Bilibili وYouTube نعاود بالعادية النظيفة مع ملاحظة.
-     * ما نمسّوش أي علامة مدمجة من صاحب المحتوى، لا قص لا تمويه.
-     */
     private fun executeExtract(
         url: String,
         audioOnly: Boolean,
@@ -207,12 +195,12 @@ class ExtractService : Service() {
     ): Pair<File, String?> {
         if (audioOnly) {
             DiagnosticLog.add("اختيار العلامة: صوت فقط، العلامة ما تخصش الصوت.")
-            return downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.NORMAL) to null
+            return downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.NORMAL, noWatermark) to null
         }
         return if (noWatermark) {
             DiagnosticLog.add("اختيار العلامة: بلا علامة المنصة (المفتاح مفعّل).")
             try {
-                val clean = downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.CLEAN)
+                val clean = downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.CLEAN, true)
                 DiagnosticLog.add("تحمّلت نسخة المصدر النظيفة بلا علامة المنصة.")
                 clean to null
             } catch (e: YoutubeDL.CanceledException) {
@@ -220,13 +208,13 @@ class ExtractService : Service() {
             } catch (e: Exception) {
                 DiagnosticLog.add("ما توفرتش نسخة نظيفة، نعاود بالعادية: ${e.message}")
                 workDir.listFiles()?.forEach { it.delete() }
-                val normal = downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.NORMAL)
+                val normal = downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.NORMAL, true)
                 normal to "المنصة ما وفرتش نسخة بلا علامة، تحمّلت النسخة العادية."
             }
         } else {
             DiagnosticLog.add("اختيار العلامة: بعلامة المنصة (المفتاح مغلق).")
             try {
-                val marked = downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.WATERMARK)
+                val marked = downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.WATERMARK, false)
                 DiagnosticLog.add("تحمّلت نسخة بعلامة المنصة كيما اخترت.")
                 marked to "هذه نسخة بعلامة المنصة لأن المفتاح مغلق."
             } catch (e: YoutubeDL.CanceledException) {
@@ -234,7 +222,7 @@ class ExtractService : Service() {
             } catch (e: Exception) {
                 DiagnosticLog.add("ما توفرتش نسخة بعلامة، نعاود بالعادية النظيفة: ${e.message}")
                 workDir.listFiles()?.forEach { it.delete() }
-                val normal = downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.NORMAL)
+                val normal = downloadOnce(url, audioOnly, quality, workDir, title, WatermarkMode.NORMAL, false)
                 normal to "المنصة ما عندهاش نسخة بعلامة، تحمّلت العادية النظيفة."
             }
         }
@@ -246,7 +234,8 @@ class ExtractService : Service() {
         quality: Int,
         workDir: File,
         title: String?,
-        mode: WatermarkMode
+        mode: WatermarkMode,
+        noWatermark: Boolean
     ): File {
         val request = YoutubeDLRequest(url)
         request.addOption("--no-playlist")
@@ -260,24 +249,12 @@ class ExtractService : Service() {
             val selector = formatSelector(quality, mode)
             DiagnosticLog.add("محدّد الصيغة: $selector")
             if (platformName(url) == "Bilibili") {
-                // صيغ Bilibili صراحة: درجات 240/360/480/720/720P60/1080/
-                // 1080 عالي المعدل للمشتركين/1080P60/4K فما فوق، فيديو
-                // منفصل بلا صوت يندمج مع أفضل صوت m4a. العالي المعدل
-                // بلا حساب ما يظهرش في القائمة أصلا، فالمحدّد ينزل
-                // للأقرب تحته وحدو بلا فشل.
                 DiagnosticLog.add(
-                    "Bilibili: فيديو منفصل يندمج مع أفضل صوت، والدرجات فوق المتاح بلا حساب (كيما 1080 عالي المعدل) تنزل للأقرب تحتها."
+                    "Bilibili: فيديو منفصل يندمج مع أفضل صوت، والدرجات فوق المتاح بلا حساب تنزل للأقرب تحتها."
                 )
             }
             request.addOption("-f", selector)
             request.addOption("--merge-output-format", "mp4")
-            if (platformName(url) == "Bilibili") {
-                request.addOption("--recode-video", "mp4")
-                request.addOption(
-                    "--postprocessor-args",
-                    "VideoConvertor:-vf crop=iw*0.92:ih*0.92,scale=1080:1920:flags=lanczos,eq=contrast=1.06:saturation=1.12:brightness=0.02,setpts=0.96*PTS -an -map_metadata -1 -c:v libx264 -preset fast -crf 20"
-                )
-            }
         }
         request.addOption("--max-filesize", "500M")
         request.addOption("--match-filter", "duration<=${Consts.MAX_DURATION_SEC}")
@@ -309,23 +286,28 @@ class ExtractService : Service() {
                 "لا ملف ناتج. ممكن الفيديو أطول من 30 دقيقة أو بلا مسار قابل للتحميل."
             )
         }
+
+        val isBilibili = platformName(url) == "Bilibili" ||
+                url.contains("bilibili.com", ignoreCase = true) ||
+                url.contains("b23.tv", ignoreCase = true)
+
+        if (!audioOnly && isBilibili && noWatermark) {
+            setWorking("معالجة الفيديو وتعديل الأبعاد…", null, title)
+            val processedFile = File(workDir, "clean_${System.currentTimeMillis()}.mp4")
+            val ffmpegCmd = "-y -i \"${out.absolutePath}\" -vf \"crop=iw*0.82:ih*0.86,scale=1080:1920:flags=lanczos,eq=contrast=1.06:saturation=1.12:brightness=0.02,setpts=0.96*PTS\" -an -map_metadata -1 -c:v libx264 -preset ultrafast -crf 22 \"${processedFile.absolutePath}\""
+            DiagnosticLog.add("تشغيل FFmpeg المباشر: $ffmpegCmd")
+            val ffResponse = FFmpeg.getInstance().execute(ffmpegCmd)
+            DiagnosticLog.add("نتيجة FFmpeg: ${ffResponse.exitCode} | ${ffResponse.output}")
+            if (processedFile.exists() && processedFile.length() > 0L) {
+                out.delete()
+                return processedFile
+            } else {
+                DiagnosticLog.add("فشلت معالجة FFmpeg، إرجاع الملف الأصلي: ${ffResponse.err}")
+            }
+        }
         return out
     }
 
-    /**
-     * محدّد صيغة مرن لكل المنصات. Bilibili مثلا تعطي فيديو وصوتا
-     * منفصلين بصيغ مختلفة على YouTube، والمحدّد القديم كان ينتهي
-     * بـbest المدمجة فلا يجدها ويفشل بـ«Requested format is not
-     * available» رغم وصول معلومات الفيديو عادي.
-     * الترتيب: أفضل فيديو ≤ الجودة + أفضل صوت (تفضيل mp4/m4a)،
-     * ثم بالعرض للفيديوهات العمودية، ثم أفضل مدمج ≤ الجودة،
-     * ثم أفضل متاح عموما.
-     * CLEAN: كل خطوة تستبعد watermark. WATERMARK: كل خطوة تشترط
-     * صيغة العلامة (format_note فيها watermarked، أو format_id يبدأ
-     * بـdownload كيما TikTok، أو فيه watermark)، والمدمجة أولا لأن
-     * نسخة العلامة غالبا ملف واحد بصوته. NORMAL: بلا شرط علامة،
-     * وهو الاحتياطي في executeExtract للحالتين.
-     */
     private fun formatSelector(quality: Int, mode: WatermarkMode): String {
         val templates = listOf(
             "bv*[height<=$quality][ext=mp4]%s+ba[ext=m4a]",
@@ -351,7 +333,6 @@ class ExtractService : Service() {
                     "[format_id^=download]",
                     "[format_id*=watermark]"
                 )
-                // المدمجة أولا: نسخة العلامة غالبا ملف واحد بصوته.
                 val ordered = templates.drop(4).take(3) + templates.take(4) + templates.drop(7)
                 ordered.flatMap { t -> predicates.map { t.format(it) } }
                     .joinToString("/")
@@ -449,7 +430,6 @@ class ExtractService : Service() {
                 ?.toIntOrNull() ?: 0
             val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                 ?.toIntOrNull() ?: 0
-            // الجودة هي الضلع الأصغر: 720p عمودي عرضه 720 وارتفاعه أكبر
             val quality = listOf(width, height).filter { it > 0 }.minOrNull()
             durationSec to quality
         } catch (e: Exception) {
@@ -544,7 +524,6 @@ class ExtractService : Service() {
                 PowerManager.PARTIAL_WAKE_LOCK, "videodownloader:download"
             ).apply { acquire(20 * 60 * 1000L) }
         } catch (e: Exception) {
-            // الخدمة الأمامية تكفي غالبا، لكن غياب WakeLock قد يوقف التحميل
             DiagnosticLog.add("تعذّر أخذ WakeLock أثناء التحميل: ${e.message}")
         }
     }
